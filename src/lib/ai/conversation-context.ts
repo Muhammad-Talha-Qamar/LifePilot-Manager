@@ -17,11 +17,17 @@ const DATE_HINT =
 const CATEGORY_WORDS =
   /\b(assignment|homework|task|project|essay|exam|quiz|lab|reading|report|presentation|meeting|appointment|chore|errand)\b/i;
 
-/** Max user/assistant turns sent to the cloud model (plus system). Kept tight for Groq TPM. */
-export const MODEL_HISTORY_LIMIT = 8;
+/**
+ * Max user/assistant turns sent to the cloud model (plus system).
+ * Kept tight for Groq free-tier TPM (~8k/request): tool schemas alone use most of the budget.
+ */
+export const MODEL_HISTORY_LIMIT = 4;
 
 /** Soft cap for stored assistant transcript on the client. */
 export const CLIENT_HISTORY_LIMIT = 20;
+
+/** Soft cap per message content sent to the model (chars). */
+export const MODEL_MESSAGE_CHAR_LIMIT = 900;
 
 export function pruneContext(context: ConversationContext): ConversationContext {
   return {
@@ -47,13 +53,24 @@ export function pruneContext(context: ConversationContext): ConversationContext 
   };
 }
 
-/** Keep recent turns; always retain the latest user message. */
+/** Keep recent turns; always retain the latest user message; truncate long contents. */
 export function trimMessagesForModel(
   messages: HistoryMessage[],
-  limit = MODEL_HISTORY_LIMIT
+  limit = MODEL_HISTORY_LIMIT,
+  maxChars = MODEL_MESSAGE_CHAR_LIMIT
 ): HistoryMessage[] {
-  if (messages.length <= limit) return messages;
-  return messages.slice(-limit);
+  const recent = messages.length <= limit ? messages : messages.slice(-limit);
+  return recent.map((message, index) => {
+    const isLatestUser =
+      message.role === "user" && index === recent.length - 1;
+    // Keep the latest user text intact (still capped generously); trim older turns harder.
+    const cap = isLatestUser ? Math.max(maxChars, 2000) : maxChars;
+    if (message.content.length <= cap) return message;
+    return {
+      ...message,
+      content: `${message.content.slice(0, cap - 24)}\n…[trimmed]`,
+    };
+  });
 }
 
 export function inferCategoryHint(title: string): string | null {

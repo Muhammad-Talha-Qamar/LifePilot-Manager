@@ -135,6 +135,19 @@ describe("conversation-context helpers", () => {
       content: `m${i}`,
     }));
     expect(trimMessagesForModel(messages, 6)).toHaveLength(6);
+    expect(trimMessagesForModel(messages)).toHaveLength(4);
+  });
+
+  it("truncates long older turns for the model", () => {
+    const messages = [
+      { role: "user" as const, content: "x".repeat(2000) },
+      { role: "assistant" as const, content: "y".repeat(2000) },
+      { role: "user" as const, content: "is it urgent?" },
+    ];
+    const trimmed = trimMessagesForModel(messages, 4, 100);
+    expect(trimmed).toHaveLength(3);
+    expect(trimmed[0].content.length).toBeLessThan(130);
+    expect(trimmed[2].content).toBe("is it urgent?");
   });
 
   it("refuses unknown task ids", () => {

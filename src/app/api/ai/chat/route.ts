@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { jsonError, jsonOk, rateLimit } from "@/lib/api";
 import { runAgent, type AgentResult } from "@/lib/ai/agent";
+import {
+  pruneContext,
+  trimMessagesForModel,
+} from "@/lib/ai/conversation-context";
 import { humanizeError } from "@/lib/ai/user-messages";
 import { requireAuth } from "@/lib/data/auth";
 
@@ -215,17 +219,28 @@ export async function POST(request: Request) {
       return jsonError(new Error("Please type a message first."), 400);
     }
 
+    // Trim chat history and prune task/schedule context before the agent so
+    // Groq free-tier TPM (~8k) is not burned on stale turns.
+    const messages = trimMessagesForModel(body.messages ?? []);
+    const context = body.context
+      ? pruneContext({
+          ...body.context,
+          lastTasks: (body.context.lastTasks ?? []).slice(0, 12),
+          lastItems: (body.context.lastItems ?? []).slice(0, 20),
+        })
+      : undefined;
+
     const agentOptions = {
-      context: body.context,
+      context,
       confirm: body.confirm,
       dismissPending: body.dismissPending,
       agentMode: body.agentMode,
-      customInstructions: body.customInstructions,
+      customInstructions: body.customInstructions?.slice(0, 600),
       signal: request.signal,
     };
 
     if (!body.stream) {
-      const result = await runAgent(body.messages ?? [], auth, agentOptions);
+      const result = await runAgent(messages, auth, agentOptions);
       return jsonOk(publicResult(result));
     }
 
@@ -240,7 +255,7 @@ export async function POST(request: Request) {
         };
 
         try {
-          const result = await runAgent(body.messages ?? [], auth, {
+          const result = await runAgent(messages, auth, {
             ...agentOptions,
             onEvent: (event) => {
               if (event.type === "status") send("status", { status: event.status });

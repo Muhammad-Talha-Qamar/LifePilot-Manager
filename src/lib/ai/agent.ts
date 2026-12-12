@@ -433,15 +433,15 @@ export function compactToolResultForModel(name: string, result: unknown): unknow
       timezone: schedule.timezone,
       estimated_minutes: schedule.estimated_minutes,
       completed_omitted: schedule.completed_omitted,
-      tasks: (schedule.tasks ?? []).slice(0, 20).map(compactTaskForModel),
-      overdue_tasks: (schedule.overdue_tasks ?? []).slice(0, 10).map(compactTaskForModel),
-      events: (schedule.events ?? []).slice(0, 10).map((event) => ({
+      tasks: (schedule.tasks ?? []).slice(0, 12).map(compactTaskForModel),
+      overdue_tasks: (schedule.overdue_tasks ?? []).slice(0, 6).map(compactTaskForModel),
+      events: (schedule.events ?? []).slice(0, 6).map((event) => ({
         id: event.id,
         title: event.title,
         start_at: event.start_at,
         end_at: event.end_at,
       })),
-      projects: (schedule.projects ?? []).slice(0, 8).map((project) => ({
+      projects: (schedule.projects ?? []).slice(0, 5).map((project) => ({
         id: project.id,
         name: project.name,
         deadline: project.deadline,
@@ -451,12 +451,12 @@ export function compactToolResultForModel(name: string, result: unknown): unknow
   }
 
   if (name === "list_tasks" && Array.isArray(result)) {
-    return (result as Task[]).slice(0, 25).map(compactTaskForModel);
+    return (result as Task[]).slice(0, 15).map(compactTaskForModel);
   }
 
   if (name === "list_events" && Array.isArray(result)) {
     return (result as { id: string; title: string; start_at?: string; end_at?: string }[])
-      .slice(0, 15)
+      .slice(0, 8)
       .map((event) => ({
         id: event.id,
         title: event.title,
@@ -515,11 +515,11 @@ export function compactToolResultForModel(name: string, result: unknown): unknow
 
   try {
     const encoded = JSON.stringify(result);
-    if (encoded.length <= 3500) return result;
+    if (encoded.length <= 2200) return result;
     return {
       truncated: true,
       note: "Result truncated for model context; UI still has the full data.",
-      preview: encoded.slice(0, 2800),
+      preview: encoded.slice(0, 1600),
     };
   } catch {
     return { note: "Result omitted (could not serialize)." };
@@ -530,9 +530,10 @@ function compactChatMessages(
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   aggressive = false
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
-  const maxToolChars = aggressive ? 1200 : 2800;
-  const maxSystemChars = aggressive ? 6000 : 12000;
-  return messages.map((message) => {
+  const maxToolChars = aggressive ? 900 : 1800;
+  const maxSystemChars = aggressive ? 2500 : 4500;
+  const maxTextChars = aggressive ? 600 : 1200;
+  const compacted = messages.map((message) => {
     if (message.role === "system" && typeof message.content === "string") {
       if (message.content.length <= maxSystemChars) return message;
       return {
@@ -552,8 +553,36 @@ function compactChatMessages(
         }),
       };
     }
+    if (
+      (message.role === "user" || message.role === "assistant") &&
+      typeof message.content === "string" &&
+      message.content.length > maxTextChars
+    ) {
+      return {
+        ...message,
+        content: `${message.content.slice(0, maxTextChars - 24)}\n…[trimmed]`,
+      };
+    }
     return message;
   });
+
+  if (!aggressive) return compacted;
+
+  // Drop older user/assistant turns; keep system + latest user + current tool round.
+  const system = compacted.filter((message) => message.role === "system");
+  const tools = compacted.filter((message) => message.role === "tool");
+  const assistantsWithTools = compacted.filter(
+    (message) =>
+      message.role === "assistant" &&
+      Array.isArray((message as { tool_calls?: unknown[] }).tool_calls) &&
+      ((message as { tool_calls?: unknown[] }).tool_calls?.length ?? 0) > 0
+  );
+  const users = compacted.filter((message) => message.role === "user");
+  const latestUser = users.length ? [users[users.length - 1]] : [];
+  const latestAssistantTools = assistantsWithTools.length
+    ? [assistantsWithTools[assistantsWithTools.length - 1]]
+    : [];
+  return [...system, ...latestUser, ...latestAssistantTools, ...tools.slice(-4)];
 }
 
 function summarizeScheduleForUser(result: ScheduleQueryResult): string {
@@ -609,15 +638,18 @@ function summarizeScheduleForUser(result: ScheduleQueryResult): string {
   return lines.join("\n");
 }
 
+const RATE_LIMIT_RETRY_NOTE =
+  "I hit a temporary AI rate limit finishing the reply — wait a moment and retry if you need more detail.";
+
 /** After tools succeed but the model fails to finish, surface the tool results helpfully. */
-function messageAfterPartialTools(
+export function messageAfterPartialTools(
   calls: AgentResult["toolCalls"],
   rawError: string
 ): string {
   const succeeded = calls.filter((call) => call.success);
   const schedule = succeeded.find((call) => call.name === "query_schedule");
   if (schedule?.result && typeof schedule.result === "object") {
-    return `${summarizeScheduleForUser(schedule.result as ScheduleQueryResult)}\n\nI hit a temporary AI limit while writing the follow-up — ask if you want me to dig into any of these.`;
+    return `${summarizeScheduleForUser(schedule.result as ScheduleQueryResult)}\n\n${RATE_LIMIT_RETRY_NOTE}`;
   }
 
   const listed = succeeded.find((call) => call.name === "list_tasks");
@@ -625,7 +657,7 @@ function messageAfterPartialTools(
     const tasks = listed.result as Task[];
     const urgent = tasks.filter((task) => task.priority === "urgent" || task.priority === "high");
     if (!tasks.length) {
-      return "I checked your tasks and nothing matched. Ask again if you want a different filter.";
+      return "I checked your tasks and nothing matched. Wait a moment and retry with a different filter if needed.";
     }
     const headline = urgent.length
       ? `Urgent/high: ${urgent
@@ -633,7 +665,7 @@ function messageAfterPartialTools(
           .map((task) => task.title)
           .join(", ")}.`
       : `I found ${tasks.length} task(s); none are marked urgent/high.`;
-    return `${headline}\n\nI hit a temporary AI limit finishing the reply — ask a follow-up if you need more detail.`;
+    return `${headline}\n\n${RATE_LIMIT_RETRY_NOTE}`;
   }
 
   const searched = succeeded.find((call) => call.name === "search_records");
@@ -644,19 +676,47 @@ function messageAfterPartialTools(
       return `I found: ${tasks
         .slice(0, 5)
         .map((task) => `${task.title}${task.priority ? ` (${task.priority})` : ""}`)
-        .join(", ")}.\n\nI hit a temporary AI limit finishing the reply — ask if you want me to update one.`;
+        .join(", ")}.\n\n${RATE_LIMIT_RETRY_NOTE}`;
     }
   }
 
   const writes = succeeded.filter((call) => isWriteTool(call.name));
   const reads = succeeded.filter((call) => !isWriteTool(call.name));
   if (writes.length) {
-    return `I completed ${writes.map((call) => toolLabel(call.name)).join(", ")}, but the AI reply step failed (${humanizeError(rawError)}). Your saved changes above should still be there.`;
+    return `I completed ${writes.map((call) => toolLabel(call.name)).join(", ")}, but the AI reply step hit a rate limit (${humanizeError(rawError)}). Your saved changes above should still be there — wait a moment and retry if you need a fuller summary.`;
   }
   if (reads.length) {
-    return `I looked that up (${reads.map((call) => toolLabel(call.name)).join(", ")}), but the AI reply step failed before I could finish explaining. ${humanizeError(rawError)} Ask again if the cards above aren't enough.`;
+    return `I looked that up (${reads.map((call) => toolLabel(call.name)).join(", ")}), but the AI reply step hit a rate limit before I could finish explaining. ${humanizeError(rawError)} Wait a moment and retry if the cards above aren't enough.`;
   }
-  return `${humanizeError(rawError)} Nothing was changed.`;
+  return `${humanizeError(rawError)} Nothing was changed. Wait a moment and retry.`;
+}
+
+function isRateLimitError(error: unknown): boolean {
+  const status = errorStatus(error);
+  if (status === 429 || status === 413) return true;
+  return /429|413|rate.?limit|request too large|tokens per minute|\bTPM\b/i.test(
+    errorMessage(error)
+  );
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    if (signal?.aborted) {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 async function streamChatCompletion(
@@ -746,15 +806,42 @@ async function streamChatCompletion(
     return await run(params.model, params.messages);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
-    const fallback = getOpenAIFallbackModel();
-    if (!fallback || params.model === fallback || !shouldFallbackModel(error)) {
-      throw error;
+
+    // Brief pause + one retry on 429/413 before switching models (free-tier TPM window).
+    let primaryError = error;
+    if (isRateLimitError(error) && params.model) {
+      try {
+        console.warn(
+          `[ai/agent] model "${params.model}" rate-limited (${errorMessage(error).slice(0, 120)}); short retry`
+        );
+        await sleep(700, options.signal);
+        return await run(
+          params.model,
+          compactChatMessages(params.messages, true)
+        );
+      } catch (retryError) {
+        if (retryError instanceof DOMException && retryError.name === "AbortError") {
+          throw retryError;
+        }
+        primaryError = retryError;
+      }
     }
-    const status = errorStatus(error);
-    const msg = errorMessage(error);
-    // 413/TPM: go straight to aggressively compacted context on the fallback model.
+
+    const fallback = getOpenAIFallbackModel();
+    if (
+      !fallback ||
+      params.model === fallback ||
+      !shouldFallbackModel(primaryError)
+    ) {
+      throw primaryError;
+    }
+    const status = errorStatus(primaryError);
+    const msg = errorMessage(primaryError);
+    // 413/TPM / 429: use aggressively compacted context on openai/gpt-oss-20b.
     const preferAggressive =
-      status === 413 || /413|request too large|tokens per minute|\bTPM\b/i.test(msg);
+      status === 413 ||
+      status === 429 ||
+      /413|429|request too large|tokens per minute|\bTPM\b|rate.?limit/i.test(msg);
     console.warn(
       `[ai/agent] model "${params.model}" failed (${msg.slice(0, 160)}); falling back to "${fallback}"`
     );
@@ -774,6 +861,7 @@ async function streamChatCompletion(
         console.warn(
           `[ai/agent] fallback "${fallback}" still failing (${errorMessage(fallbackError).slice(0, 120)}); retrying with compacted context`
         );
+        await sleep(500, options.signal);
         return await run(fallback, compactChatMessages(params.messages, true));
       }
       throw fallbackError;
@@ -1180,6 +1268,47 @@ export async function runAgent(
             error: executed.error,
           }),
         });
+      }
+
+      // Next completion includes tool schemas + results — shrink prompt/history so
+      // the follow-up stays under Groq free-tier TPM (~8k).
+      openaiMessages[0] = {
+        role: "system",
+        content: buildSystemPrompt(
+          auth,
+          timezone,
+          context,
+          agentMode,
+          options?.customInstructions,
+          memoryBlock,
+          "minimal"
+        ),
+      };
+      const systemMsg = openaiMessages[0];
+      const latestUserMsg = [...openaiMessages]
+        .reverse()
+        .find((message) => message.role === "user");
+      const toolRound = openaiMessages.filter(
+        (message) =>
+          message.role === "tool" ||
+          (message.role === "assistant" &&
+            Array.isArray((message as { tool_calls?: unknown[] }).tool_calls) &&
+            ((message as { tool_calls?: unknown[] }).tool_calls?.length ?? 0) > 0)
+      );
+      openaiMessages.length = 0;
+      openaiMessages.push(systemMsg);
+      if (latestUserMsg) openaiMessages.push(latestUserMsg);
+      // Keep only the latest assistant tool_calls + matching tool messages.
+      const lastAssistantIdx = toolRound
+        .map((message, index) => ({ message, index }))
+        .filter(
+          ({ message }) =>
+            message.role === "assistant" &&
+            Array.isArray((message as { tool_calls?: unknown[] }).tool_calls)
+        )
+        .at(-1)?.index;
+      if (typeof lastAssistantIdx === "number") {
+        openaiMessages.push(...toolRound.slice(lastAssistantIdx));
       }
     }
 

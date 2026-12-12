@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compactToolResultForModel,
+  messageAfterPartialTools,
   shouldFallbackModel,
 } from "./agent";
 import type { Task } from "@/types";
@@ -59,8 +60,55 @@ describe("compactToolResultForModel", () => {
     const compact = compactToolResultForModel("query_schedule", fat) as {
       tasks: unknown[];
     };
-    expect(compact.tasks).toHaveLength(20);
+    expect(compact.tasks).toHaveLength(12);
     expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(fat).length / 2);
     expect(JSON.stringify(compact)).not.toContain("xxxxx");
+  });
+});
+
+describe("messageAfterPartialTools", () => {
+  it("summarizes schedule results and asks the user to wait and retry", () => {
+    const message = messageAfterPartialTools(
+      [
+        {
+          name: "query_schedule",
+          arguments: {},
+          success: true,
+          result: {
+            period: { kind: "today", label: "Today", from: "2026-12-12", to: "2026-12-12" },
+            timezone: "UTC",
+            tasks: [
+              {
+                id: "t1",
+                user_id: "u",
+                title: "Do homework",
+                description: null,
+                status: "todo",
+                priority: "urgent",
+                due_date: "2026-12-12",
+                due_time: null,
+                category: null,
+                project_id: null,
+                checklist_id: null,
+                tags: [],
+                estimated_minutes: 30,
+                completed_at: null,
+                created_at: "2026-12-12T00:00:00Z",
+                updated_at: "2026-12-12T00:00:00Z",
+              } satisfies Task,
+            ],
+            overdue_tasks: [],
+            events: [],
+            projects: [],
+            completed_omitted: 0,
+            estimated_minutes: 30,
+          } satisfies ScheduleQueryResult,
+        },
+      ],
+      "429 rate limit"
+    );
+    expect(message).toMatch(/Do homework/i);
+    expect(message).toMatch(/urgent/i);
+    expect(message).toMatch(/wait a moment and retry/i);
   });
 });
