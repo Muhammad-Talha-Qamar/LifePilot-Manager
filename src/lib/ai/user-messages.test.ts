@@ -16,6 +16,14 @@ describe("humanizeError", () => {
     expect(humanizeError("Project write could not be verified.")).toMatch(/couldn't confirm/i);
   });
 
+  it("maps Groq 413/TPM before the openai model-id matcher", () => {
+    const message = humanizeError(
+      "413 Request too large for model `openai/gpt-oss-20b` on tokens per minute (TPM): Limit 8000, Requested 8136"
+    );
+    expect(message).toMatch(/too large|rate limit|shorter|minute/i);
+    expect(message).not.toMatch(/isn't available right now/i);
+  });
+
   it("keeps already-friendly messages", () => {
     expect(humanizeError("I couldn't find that task.")).toBe("I couldn't find that task.");
   });

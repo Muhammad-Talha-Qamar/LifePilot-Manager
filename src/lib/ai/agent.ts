@@ -122,7 +122,7 @@ function buildSystemPrompt(
     ? `${context.focus.kind} “${context.focus.label}” (${context.focus.id})`
     : "none";
   const tasks = (context.lastTasks ?? [])
-    .slice(0, 8)
+    .slice(0, 5)
     .map((task, index) => `${index + 1}. ${task.title} (${task.id})`)
     .join("\n");
   const memoriesSection = memoryBlock?.trim()
@@ -205,7 +205,7 @@ ${tasks || "none"}
 
 ${INTENT_GLOSSARY}
 
-${fewShotPromptBlock(36)}
+${fewShotPromptBlock(12)}
 
 ${DECISION_HEURISTICS}
 
@@ -456,19 +456,277 @@ type StreamToolCall = {
   function: { name: string; arguments: string };
 };
 
+function errorStatus(error: unknown): number | undefined {
+  if (typeof error === "object" && error !== null && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    return typeof status === "number" ? status : undefined;
+  }
+  return undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? "");
+}
+
 /** Primary model failures that should retry on the configured fallback model. */
-function shouldFallbackModel(error: unknown): boolean {
-  const status =
-    typeof error === "object" && error !== null && "status" in error
-      ? (error as { status?: number }).status
-      : undefined;
-  // 404: model decommissioned / unknown id.
-  // 413: Groq free-tier TPM / request-too-large for the primary model.
-  if (status === 404 || status === 413) return true;
+export function shouldFallbackModel(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "AbortError") return false;
+  const status = errorStatus(error);
+  // 404: model missing. 413: TPM / request too large. 429: rate limit. 5xx: upstream.
+  if (status === 404 || status === 413 || status === 429) return true;
+  if (typeof status === "number" && status >= 500 && status <= 599) return true;
   if (error instanceof OpenAI.NotFoundError) return true;
-  return /404|413|model[_ ]?not[_ ]?found|does not exist|request too large|tokens per minute|\bTPM\b/i.test(
-    error instanceof Error ? error.message : String(error ?? "")
+  return /404|413|429|rate.?limit|model[_ ]?not[_ ]?found|does not exist|request too large|tokens per minute|\bTPM\b|5\d\d|internal server|service unavailable|overloaded|stream|ECONNRESET|ECONNREFUSED|socket hang up|premature close|incomplete|network/i.test(
+    errorMessage(error)
   );
+}
+
+function compactTaskForModel(task: Task): Record<string, unknown> {
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    priority: task.priority,
+    due_date: task.due_date,
+    project_id: task.project_id,
+  };
+}
+
+/** Shrink tool payloads sent back into the model context (UI still gets full results). */
+export function compactToolResultForModel(name: string, result: unknown): unknown {
+  if (result == null) return result;
+
+  if (name === "query_schedule" && typeof result === "object") {
+    const schedule = result as ScheduleQueryResult;
+    return {
+      period: schedule.period,
+      timezone: schedule.timezone,
+      estimated_minutes: schedule.estimated_minutes,
+      completed_omitted: schedule.completed_omitted,
+      tasks: (schedule.tasks ?? []).slice(0, 20).map(compactTaskForModel),
+      overdue_tasks: (schedule.overdue_tasks ?? []).slice(0, 10).map(compactTaskForModel),
+      events: (schedule.events ?? []).slice(0, 10).map((event) => ({
+        id: event.id,
+        title: event.title,
+        start_at: event.start_at,
+        end_at: event.end_at,
+      })),
+      projects: (schedule.projects ?? []).slice(0, 8).map((project) => ({
+        id: project.id,
+        name: project.name,
+        deadline: project.deadline,
+        status: project.status,
+      })),
+    };
+  }
+
+  if (name === "list_tasks" && Array.isArray(result)) {
+    return (result as Task[]).slice(0, 25).map(compactTaskForModel);
+  }
+
+  if (name === "list_events" && Array.isArray(result)) {
+    return (result as { id: string; title: string; start_at?: string; end_at?: string }[])
+      .slice(0, 15)
+      .map((event) => ({
+        id: event.id,
+        title: event.title,
+        start_at: event.start_at,
+        end_at: event.end_at,
+      }));
+  }
+
+  if (name === "search_records" && typeof result === "object") {
+    const payload = result as Record<string, unknown>;
+    const trimList = (value: unknown, map: (item: Record<string, unknown>) => unknown) =>
+      Array.isArray(value)
+        ? value.slice(0, 8).map((item) => map(item as Record<string, unknown>))
+        : value;
+    return {
+      ...payload,
+      tasks: trimList(payload.tasks, (task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        priority: task.priority,
+        due_date: task.due_date,
+      })),
+      projects: trimList(payload.projects, (project) => ({
+        id: project.id,
+        name: project.name,
+        deadline: project.deadline,
+      })),
+      checklists: trimList(payload.checklists, (checklist) => ({
+        id: checklist.id,
+        title: checklist.title,
+      })),
+      events: trimList(payload.events, (event) => ({
+        id: event.id,
+        title: event.title,
+        start_at: event.start_at,
+      })),
+    };
+  }
+
+  if (name === "get_productivity_summary" && typeof result === "object") {
+    const summary = result as Record<string, unknown>;
+    const slimTasks = (value: unknown) =>
+      Array.isArray(value)
+        ? value.slice(0, 8).map((item) => compactTaskForModel(item as Task))
+        : value;
+    return {
+      ...summary,
+      today_tasks: slimTasks(summary.today_tasks),
+      overdue_tasks: slimTasks(summary.overdue_tasks),
+      upcoming_events: Array.isArray(summary.upcoming_events)
+        ? summary.upcoming_events.slice(0, 8)
+        : summary.upcoming_events,
+    };
+  }
+
+  try {
+    const encoded = JSON.stringify(result);
+    if (encoded.length <= 3500) return result;
+    return {
+      truncated: true,
+      note: "Result truncated for model context; UI still has the full data.",
+      preview: encoded.slice(0, 2800),
+    };
+  } catch {
+    return { note: "Result omitted (could not serialize)." };
+  }
+}
+
+function compactChatMessages(
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  aggressive = false
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const maxToolChars = aggressive ? 1200 : 2800;
+  const maxSystemChars = aggressive ? 6000 : 12000;
+  return messages.map((message) => {
+    if (message.role === "system" && typeof message.content === "string") {
+      if (message.content.length <= maxSystemChars) return message;
+      return {
+        ...message,
+        content:
+          message.content.slice(0, maxSystemChars) +
+          "\n\n[System prompt truncated for model size limits.]",
+      };
+    }
+    if (message.role === "tool" && typeof message.content === "string") {
+      if (message.content.length <= maxToolChars) return message;
+      return {
+        ...message,
+        content: JSON.stringify({
+          truncated: true,
+          preview: message.content.slice(0, maxToolChars - 80),
+        }),
+      };
+    }
+    return message;
+  });
+}
+
+function summarizeScheduleForUser(result: ScheduleQueryResult): string {
+  const label = result.period?.label ?? "your schedule";
+  const tasks = result.tasks ?? [];
+  const overdue = result.overdue_tasks ?? [];
+  const events = result.events ?? [];
+  if (!tasks.length && !overdue.length && !events.length) {
+    return `I checked ${label}: nothing open showed up.`;
+  }
+  const lines: string[] = [`Here's what I found for ${label}:`];
+  if (overdue.length) {
+    lines.push(
+      `Overdue (${overdue.length}): ${overdue
+        .slice(0, 5)
+        .map((task) => task.title)
+        .join(", ")}${overdue.length > 5 ? "…" : ""}`
+    );
+  }
+  if (tasks.length) {
+    lines.push(
+      `Tasks (${tasks.length}): ${tasks
+        .slice(0, 8)
+        .map((task) =>
+          task.priority === "urgent" || task.priority === "high"
+            ? `${task.title} (${task.priority})`
+            : task.title
+        )
+        .join(", ")}${tasks.length > 8 ? "…" : ""}`
+    );
+  }
+  if (events.length) {
+    lines.push(
+      `Events (${events.length}): ${events
+        .slice(0, 5)
+        .map((event) => event.title)
+        .join(", ")}${events.length > 5 ? "…" : ""}`
+    );
+  }
+  const urgent = [...overdue, ...tasks].filter(
+    (task) => task.priority === "urgent" || task.priority === "high"
+  );
+  if (urgent.length) {
+    lines.push(
+      `Urgent/high priority: ${urgent
+        .slice(0, 5)
+        .map((task) => task.title)
+        .join(", ")}.`
+    );
+  } else if (tasks.length || overdue.length) {
+    lines.push("Nothing marked urgent or high priority in that view.");
+  }
+  return lines.join("\n");
+}
+
+/** After tools succeed but the model fails to finish, surface the tool results helpfully. */
+function messageAfterPartialTools(
+  calls: AgentResult["toolCalls"],
+  rawError: string
+): string {
+  const succeeded = calls.filter((call) => call.success);
+  const schedule = succeeded.find((call) => call.name === "query_schedule");
+  if (schedule?.result && typeof schedule.result === "object") {
+    return `${summarizeScheduleForUser(schedule.result as ScheduleQueryResult)}\n\nI hit a temporary AI limit while writing the follow-up — ask if you want me to dig into any of these.`;
+  }
+
+  const listed = succeeded.find((call) => call.name === "list_tasks");
+  if (listed && Array.isArray(listed.result)) {
+    const tasks = listed.result as Task[];
+    const urgent = tasks.filter((task) => task.priority === "urgent" || task.priority === "high");
+    if (!tasks.length) {
+      return "I checked your tasks and nothing matched. Ask again if you want a different filter.";
+    }
+    const headline = urgent.length
+      ? `Urgent/high: ${urgent
+          .slice(0, 5)
+          .map((task) => task.title)
+          .join(", ")}.`
+      : `I found ${tasks.length} task(s); none are marked urgent/high.`;
+    return `${headline}\n\nI hit a temporary AI limit finishing the reply — ask a follow-up if you need more detail.`;
+  }
+
+  const searched = succeeded.find((call) => call.name === "search_records");
+  if (searched?.result && typeof searched.result === "object") {
+    const payload = searched.result as { tasks?: Task[] };
+    const tasks = payload.tasks ?? [];
+    if (tasks.length) {
+      return `I found: ${tasks
+        .slice(0, 5)
+        .map((task) => `${task.title}${task.priority ? ` (${task.priority})` : ""}`)
+        .join(", ")}.\n\nI hit a temporary AI limit finishing the reply — ask if you want me to update one.`;
+    }
+  }
+
+  const writes = succeeded.filter((call) => isWriteTool(call.name));
+  const reads = succeeded.filter((call) => !isWriteTool(call.name));
+  if (writes.length) {
+    return `I completed ${writes.map((call) => toolLabel(call.name)).join(", ")}, but the AI reply step failed (${humanizeError(rawError)}). Your saved changes above should still be there.`;
+  }
+  if (reads.length) {
+    return `I looked that up (${reads.map((call) => toolLabel(call.name)).join(", ")}), but the AI reply step failed before I could finish explaining. ${humanizeError(rawError)} Ask again if the cards above aren't enough.`;
+  }
+  return `${humanizeError(rawError)} Nothing was changed.`;
 }
 
 async function streamChatCompletion(
@@ -483,11 +741,15 @@ async function streamChatCompletion(
   tool_calls: StreamToolCall[];
   model: string;
 }> {
-  const run = async (model: string) => {
+  const run = async (
+    model: string,
+    messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[]
+  ) => {
     const stream = await client.chat.completions.create(
       {
         ...params,
         model,
+        messages,
         stream: true,
       },
       { signal: options.signal }
@@ -496,33 +758,48 @@ async function streamChatCompletion(
     let content = "";
     const toolCalls = new Map<number, StreamToolCall>();
 
-    for await (const chunk of stream) {
-      if (options.signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      const delta = chunk.choices[0]?.delta;
-      if (!delta) continue;
+    try {
+      for await (const chunk of stream) {
+        if (options.signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const delta = chunk.choices[0]?.delta;
+        if (!delta) continue;
 
-      if (typeof delta.content === "string" && delta.content) {
-        content += delta.content;
-        options.onDelta?.(delta.content);
-      }
+        if (typeof delta.content === "string" && delta.content) {
+          content += delta.content;
+          options.onDelta?.(delta.content);
+        }
 
-      if (delta.tool_calls) {
-        for (const part of delta.tool_calls) {
-          const existing = toolCalls.get(part.index) ?? {
-            id: "",
-            type: "function" as const,
-            function: { name: "", arguments: "" },
-          };
-          if (part.id) existing.id = part.id;
-          if (part.function?.name) existing.function.name += part.function.name;
-          if (part.function?.arguments) {
-            existing.function.arguments += part.function.arguments;
+        if (delta.tool_calls) {
+          for (const part of delta.tool_calls) {
+            const existing = toolCalls.get(part.index) ?? {
+              id: "",
+              type: "function" as const,
+              function: { name: "", arguments: "" },
+            };
+            if (part.id) existing.id = part.id;
+            if (part.function?.name) existing.function.name += part.function.name;
+            if (part.function?.arguments) {
+              existing.function.arguments += part.function.arguments;
+            }
+            toolCalls.set(part.index, existing);
           }
-          toolCalls.set(part.index, existing);
         }
       }
+    } catch (streamError) {
+      // Incomplete/broken streams should trigger fallback when possible.
+      if (
+        !(streamError instanceof DOMException && streamError.name === "AbortError") &&
+        shouldFallbackModel(streamError)
+      ) {
+        throw streamError;
+      }
+      if (streamError instanceof DOMException && streamError.name === "AbortError") {
+        throw streamError;
+      }
+      // Treat unexpected stream failures as fallback-eligible.
+      throw streamError;
     }
 
     return {
@@ -536,18 +813,33 @@ async function streamChatCompletion(
   };
 
   try {
-    return await run(params.model);
+    return await run(params.model, params.messages);
   } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
     const fallback = getOpenAIFallbackModel();
-    if (fallback && params.model !== fallback && shouldFallbackModel(error)) {
-      console.warn(
-        `[ai/agent] model "${params.model}" failed (${
-          error instanceof Error ? error.message.slice(0, 120) : "unknown"
-        }); falling back to "${fallback}"`
-      );
-      return await run(fallback);
+    if (!fallback || params.model === fallback || !shouldFallbackModel(error)) {
+      throw error;
     }
-    throw error;
+    console.warn(
+      `[ai/agent] model "${params.model}" failed (${errorMessage(error).slice(0, 160)}); falling back to "${fallback}"`
+    );
+    try {
+      return await run(fallback, compactChatMessages(params.messages, false));
+    } catch (fallbackError) {
+      if (
+        fallbackError instanceof DOMException &&
+        fallbackError.name === "AbortError"
+      ) {
+        throw fallbackError;
+      }
+      if (shouldFallbackModel(fallbackError)) {
+        console.warn(
+          `[ai/agent] fallback "${fallback}" still failing (${errorMessage(fallbackError).slice(0, 120)}); retrying with compacted context`
+        );
+        return await run(fallback, compactChatMessages(params.messages, true));
+      }
+      throw fallbackError;
+    }
   }
 }
 
@@ -825,7 +1117,8 @@ export async function runAgent(
     apiKey: getCloudAiApiKey(),
     baseURL: getCloudAiBaseUrl(),
     timeout: REQUEST_TIMEOUT_MS,
-    maxRetries: 1,
+    // Avoid SDK auto-retries that burn Groq TPM before our explicit 120b→20b fallback.
+    maxRetries: 0,
   });
 
   const availableTools = TOOL_DEFINITIONS.filter((tool) =>
@@ -872,7 +1165,7 @@ export async function runAgent(
           onDelta: (text) => emit?.({ type: "delta", text }),
         }
       );
-      // Stick with the model that succeeded (primary or 404 fallback).
+      // Stick with the model that succeeded (primary or 20b fallback).
       model = streamed.model;
 
       if (!streamed.content && !streamed.tool_calls.length) {
@@ -929,7 +1222,7 @@ export async function runAgent(
           tool_call_id: call.id,
           content: JSON.stringify({
             success: executed.success,
-            result: executed.result,
+            result: compactToolResultForModel(call.function.name, executed.result),
             error: executed.error,
           }),
         });
@@ -974,9 +1267,22 @@ export async function runAgent(
     const raw = error instanceof Error ? error.message : "AI request failed";
     console.error("[ai/agent]", raw);
 
+    // If tools already ran (e.g. schedule check), return their results helpfully
+    // instead of swallowing them under a generic "AI unavailable" line.
+    if (toolCalls.some((call) => call.success)) {
+      return finish(messageAfterPartialTools(toolCalls, raw), {
+        blocks: attachInterpretation(
+          userMessage,
+          blocksFromToolCalls(toolCalls, timezone)
+        ),
+        error: raw,
+        mode: "model",
+      });
+    }
+
     // Local NLU is fallback-only: use it only when the Groq/cloud API is
-    // unreachable (or otherwise failed) before any tool writes ran.
-    if (!toolCalls.length && userMessage.trim()) {
+    // unreachable (or otherwise failed) before any tool calls ran.
+    if (userMessage.trim()) {
       try {
         const local = await runLocal(true);
         return {
@@ -990,20 +1296,14 @@ export async function runAgent(
       }
     }
 
-    const succeeded = toolCalls.filter((call) => call.success);
-    return finish(
-      succeeded.length
-        ? `${humanizeError(raw)} Some earlier changes may already be saved (${succeeded.map((call) => toolLabel(call.name)).join(", ")}).`
-        : `${humanizeError(raw)} Nothing was changed.`,
-      {
-        blocks: attachInterpretation(
-          userMessage,
-          blocksFromToolCalls(toolCalls, timezone)
-        ),
-        error: raw,
-        mode: "model",
-      }
-    );
+    return finish(`${humanizeError(raw)} Nothing was changed.`, {
+      blocks: attachInterpretation(
+        userMessage,
+        blocksFromToolCalls(toolCalls, timezone)
+      ),
+      error: raw,
+      mode: "model",
+    });
   }
 }
 

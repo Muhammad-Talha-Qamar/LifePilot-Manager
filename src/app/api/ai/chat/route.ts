@@ -168,8 +168,17 @@ function sseEncode(event: string, data: unknown): Uint8Array {
 }
 
 function publicResult(result: AgentResult) {
+  const diagnostic =
+    result.error && result.error !== humanizeError(result.error)
+      ? result.error
+      : undefined;
+  // Prefer the agent-authored message (may already summarize schedule/tool results
+  // after a partial failure). Only fall back to humanize when the message is empty.
+  const message =
+    result.message?.trim() ||
+    (result.error ? humanizeError(result.error) : "Done.");
   return {
-    message: result.message,
+    message,
     blocks: result.blocks,
     context: result.context,
     toolCalls: result.toolCalls.map((call) => ({
@@ -180,9 +189,10 @@ function publicResult(result: AgentResult) {
     agentMode: result.agentMode,
     followUps: result.followUps ?? [],
     openaiConfigured: result.openaiConfigured,
+    demoFallback: result.demoFallback,
+    // Surface a friendly error flag without replacing a useful tool-backed reply.
     error: result.error ? humanizeError(result.error) : undefined,
-    // Keep a server-side diagnostic code available without dumping stacks to users.
-    diagnostic: result.error && result.error !== humanizeError(result.error) ? result.error : undefined,
+    diagnostic,
   };
 }
 
@@ -248,6 +258,8 @@ export async function POST(request: Request) {
         } catch (error) {
           const raw = error instanceof Error ? error.message : "Request failed";
           console.error("[api/ai/chat]", raw);
+          // Uncaught agent failures only — runAgent normally returns finish() with
+          // tool-backed messages even when the model step fails after tools.
           send("error", {
             message: humanizeError(raw),
             diagnostic: raw !== humanizeError(raw) ? raw : undefined,

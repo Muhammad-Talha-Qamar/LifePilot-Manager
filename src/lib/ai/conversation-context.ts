@@ -17,8 +17,8 @@ const DATE_HINT =
 const CATEGORY_WORDS =
   /\b(assignment|homework|task|project|essay|exam|quiz|lab|reading|report|presentation|meeting|appointment|chore|errand)\b/i;
 
-/** Max user/assistant turns sent to the cloud model (plus system). */
-export const MODEL_HISTORY_LIMIT = 12;
+/** Max user/assistant turns sent to the cloud model (plus system). Kept tight for Groq TPM. */
+export const MODEL_HISTORY_LIMIT = 8;
 
 /** Soft cap for stored assistant transcript on the client. */
 export const CLIENT_HISTORY_LIMIT = 20;

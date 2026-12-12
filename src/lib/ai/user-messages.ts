@@ -9,6 +9,12 @@ const PATTERNS: { test: RegExp; message: string }[] = [
     message: "I'm getting a lot of requests right now. Please try again in a minute.",
   },
   {
+    // Must run before the generic "openai" matcher — Groq 413 bodies include model ids like openai/gpt-oss-*.
+    test: /413|request too large|tokens per minute|\bTPM\b|please reduce your message size/i,
+    message:
+      "That request was too large for the AI rate limit. Try a shorter question, or ask again in a minute.",
+  },
+  {
     test: /timeout|timed out|ETIMEDOUT|AbortError|aborted/i,
     message: "That took too long, so I stopped waiting. Please try again.",
   },
@@ -33,7 +39,7 @@ const PATTERNS: { test: RegExp; message: string }[] = [
     message: "Some of the details weren't in a form I could use. Please try again with clearer details.",
   },
   {
-    test: /openai|api key|insufficient_quota|billing|model_not_found/i,
+    test: /api key|insufficient_quota|billing|model_not_found|invalid.?api.?key/i,
     message: "The AI service isn't available right now. Please try again later.",
   },
   {
