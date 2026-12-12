@@ -25,9 +25,28 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
+/** Cloud AI key — Groq-compatible (stored as GROK_API_KEY). */
+export function getCloudAiApiKey(): string | undefined {
+  const grok = env("GROK_API_KEY");
+  if (grok && grok !== "gsk-your-key-here" && grok.length > 20) return grok;
+  // Legacy OpenAI key still accepted if present.
+  const openai = env("OPENAI_API_KEY");
+  if (openai && openai !== "sk-your-key-here" && openai.length > 20) return openai;
+  return undefined;
+}
+
 export function isOpenAIConfigured(): boolean {
-  const key = env("OPENAI_API_KEY");
-  return Boolean(key && key !== "sk-your-key-here" && key.length > 20);
+  return Boolean(getCloudAiApiKey());
+}
+
+/** Groq OpenAI-compatible API when using a GROK_/gsk_ key; otherwise OpenAI default. */
+export function getCloudAiBaseUrl(): string | undefined {
+  const key = getCloudAiApiKey();
+  if (!key) return undefined;
+  if (env("GROK_API_KEY") || key.startsWith("gsk_")) {
+    return env("GROK_BASE_URL") || "https://api.groq.com/openai/v1";
+  }
+  return env("OPENAI_BASE_URL");
 }
 
 export function isDemoMode(): boolean {
@@ -39,7 +58,11 @@ export function isDemoMode(): boolean {
 }
 
 export function getOpenAIModel(): string {
-  return env("OPENAI_MODEL") || "gpt-4o-mini";
+  return (
+    env("GROK_MODEL") ||
+    env("OPENAI_MODEL") ||
+    (env("GROK_API_KEY") ? "llama-3.3-70b-versatile" : "gpt-4o-mini")
+  );
 }
 
 export function getSessionSecret(): string {

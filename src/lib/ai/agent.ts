@@ -1,6 +1,12 @@
 import OpenAI from "openai";
 import { formatInTimeZone } from "date-fns-tz";
-import { DEFAULT_TIMEZONE, getOpenAIModel, isOpenAIConfigured } from "@/lib/config";
+import {
+  DEFAULT_TIMEZONE,
+  getCloudAiApiKey,
+  getCloudAiBaseUrl,
+  getOpenAIModel,
+  isOpenAIConfigured,
+} from "@/lib/config";
 import type { AuthContext } from "@/lib/data/auth";
 import {
   getChecklistItems,
@@ -786,7 +792,8 @@ export async function runAgent(
   }
 
   const client = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
+    apiKey: getCloudAiApiKey(),
+    baseURL: getCloudAiBaseUrl(),
     timeout: REQUEST_TIMEOUT_MS,
     maxRetries: 1,
   });

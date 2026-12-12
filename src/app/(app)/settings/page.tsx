@@ -165,7 +165,7 @@ export default function SettingsPage() {
             ? "Checking whether the AI assistant is connected…"
             : openai
               ? "Cloud AI is connected. Talk naturally — like ChatGPT — and LifePilot will update your tasks and checklists."
-              : "Cloud AI is not connected yet (no OpenAI key). Everyday phrasing still works for tasks, checklists, and dates. Add OPENAI_API_KEY on the server for full open-ended understanding."}
+              : "Cloud AI is not connected yet (no GROK_API_KEY). Everyday phrasing still works for tasks, checklists, and dates. Add GROK_API_KEY on the server for full open-ended understanding."}
         </p>
       </section>
 
