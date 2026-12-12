@@ -38,8 +38,6 @@ export function AssistantWorkspace() {
     openaiConfigured,
     agentMode,
     setAgentMode,
-    customInstructions,
-    setCustomInstructions,
     pendingClarification,
     pendingInterpretation,
     send,
@@ -49,7 +47,6 @@ export function AssistantWorkspace() {
   const scroller = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
-  const [showInstructions, setShowInstructions] = useState(false);
   const [keyboardInset, setKeyboardInset] = useState(0);
   const empty = messages.length === 0;
   const streamingMessage = [...messages].reverse().find((message) => message.streaming);
@@ -162,15 +159,6 @@ export function AssistantWorkspace() {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setShowInstructions((value) => !value)}
-              className="rounded-lg px-2 py-1 text-[11px] text-muted-foreground hover:bg-surface-soft hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-xs"
-              aria-expanded={showInstructions}
-              aria-controls="agent-rules"
-            >
-              Rules
-            </button>
-            <button
-              type="button"
               onClick={() => void regenerate()}
               disabled={busy || empty}
               className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-muted-foreground hover:bg-surface-soft hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 sm:text-xs"
@@ -181,21 +169,6 @@ export function AssistantWorkspace() {
             </button>
           </div>
         </div>
-        {showInstructions && (
-          <div className="mx-auto mt-2 w-full max-w-[42rem]">
-            <label htmlFor="agent-rules" className="sr-only">
-              Custom agent instructions
-            </label>
-            <textarea
-              id="agent-rules"
-              value={customInstructions}
-              onChange={(event) => setCustomInstructions(event.target.value)}
-              rows={3}
-              placeholder="Custom instructions (like Cursor rules) — e.g. prefer checklists for shopping, keep replies short…"
-              className="w-full resize-y rounded-xl border border-border/70 bg-background/80 px-3 py-2 text-[12px] leading-relaxed text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:border-foreground/30 focus-visible:ring-2 focus-visible:ring-ring sm:text-[13px]"
-            />
-          </div>
-        )}
       </div>
 
       <div

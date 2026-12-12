@@ -27,7 +27,6 @@ import { prefersReducedMotion, revealText } from "@/lib/ai/typing";
 import type { Checklist, ChecklistItem, Task } from "@/types";
 
 const STORAGE_KEY = "lifepilot-assistant-v1";
-const INSTRUCTIONS_KEY = "lifepilot-agent-instructions";
 /** Client abort if the stream stalls longer than the server agent budget. */
 const CLIENT_TIMEOUT_MS = 55_000;
 const WRITE_TOOLS = new Set([
@@ -84,8 +83,6 @@ interface AssistantApi {
   mode: "model" | "local" | null;
   agentMode: AgentMode;
   setAgentMode: (mode: AgentMode) => void;
-  customInstructions: string;
-  setCustomInstructions: (value: string) => void;
   /** Ambiguous date options awaiting a tap or typed answer. */
   pendingClarification: ConversationContext["pendingClarification"];
   /** Spelling/intent confirm awaiting yes/no. */
@@ -231,12 +228,10 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   const [openaiConfigured, setOpenaiConfigured] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"model" | "local" | null>(null);
   const [agentMode, setAgentMode] = useState<AgentMode>("agent");
-  const [customInstructions, setCustomInstructionsState] = useState("");
   const contextRef = useRef(context);
   const messagesRef = useRef(messages);
   const busyRef = useRef(false);
   const agentModeRef = useRef<AgentMode>("agent");
-  const instructionsRef = useRef("");
   const queueRef = useRef<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<"user" | "timeout" | null>(null);
@@ -255,9 +250,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     agentModeRef.current = agentMode;
   }, [agentMode]);
-  useEffect(() => {
-    instructionsRef.current = customInstructions;
-  }, [customInstructions]);
   useEffect(() => {
     queueRef.current = queue;
   }, [queue]);
@@ -286,8 +278,8 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
           setAgentMode(saved.agentMode);
         }
       }
-      const instructions = sessionStorage.getItem(INSTRUCTIONS_KEY);
-      if (instructions) setCustomInstructionsState(instructions);
+      // Rules / custom instructions UI was removed — drop any leftover storage.
+      sessionStorage.removeItem("lifepilot-agent-instructions");
     } catch {
       sessionStorage.removeItem(STORAGE_KEY);
     }
@@ -315,15 +307,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       })
     );
   }, [ready, messages, draft, context, agentMode]);
-
-  const setCustomInstructions = useCallback((value: string) => {
-    setCustomInstructionsState(value);
-    try {
-      sessionStorage.setItem(INSTRUCTIONS_KEY, value);
-    } catch {
-      // Ignore storage failures.
-    }
-  }, []);
 
   useEffect(() => {
     void api<{ openai: boolean }>("/api/health")
@@ -580,7 +563,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       const enriched = {
         ...payload,
         agentMode: agentModeRef.current,
-        customInstructions: instructionsRef.current || undefined,
       };
 
       try {
@@ -914,8 +896,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       mode,
       agentMode,
       setAgentMode,
-      customInstructions,
-      setCustomInstructions,
       pendingClarification: context.pendingClarification ?? null,
       pendingInterpretation: context.pendingInterpretation ?? null,
       send,
@@ -938,8 +918,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       openaiConfigured,
       mode,
       agentMode,
-      customInstructions,
-      setCustomInstructions,
       context.pendingClarification,
       context.pendingInterpretation,
       send,
