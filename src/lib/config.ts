@@ -78,17 +78,35 @@ export function isDemoMode(): boolean {
   return !isSupabaseConfigured();
 }
 
-export function getOpenAIModel(): string {
+function isUsingGroq(): boolean {
   const key = getCloudAiApiKey();
-  const usingGroq = Boolean(
-    key && (usesGroqEndpoint(key) || key.startsWith("gsk_"))
-  );
+  return Boolean(key && (usesGroqEndpoint(key) || key.startsWith("gsk_")));
+}
+
+/** Primary chat model. Groq default: openai/gpt-oss-120b. */
+export function getOpenAIModel(): string {
   return (
     env("GROK_MODEL") ||
     env("GROQ_MODEL") ||
     env("OPENAI_MODEL") ||
-    (usingGroq ? "llama-3.3-70b-versatile" : "gpt-4o-mini")
+    (isUsingGroq() ? "openai/gpt-oss-120b" : "gpt-4o-mini")
   );
+}
+
+/**
+ * Secondary model used automatically when the primary returns HTTP 404
+ * (e.g. model decommissioned on Groq). Groq default: openai/gpt-oss-20b.
+ */
+export function getOpenAIFallbackModel(): string | undefined {
+  const explicit =
+    env("GROK_FALLBACK_MODEL") ||
+    env("GROQ_FALLBACK_MODEL") ||
+    env("OPENAI_FALLBACK_MODEL");
+  if (explicit) return explicit;
+  if (!isUsingGroq()) return undefined;
+  const primary = getOpenAIModel();
+  const fallback = "openai/gpt-oss-20b";
+  return primary === fallback ? undefined : fallback;
 }
 
 export function getSessionSecret(): string {

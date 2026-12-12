@@ -4,6 +4,7 @@ import {
   DEFAULT_TIMEZONE,
   getCloudAiApiKey,
   getCloudAiBaseUrl,
+  getOpenAIFallbackModel,
   getOpenAIModel,
   isOpenAIConfigured,
 } from "@/lib/config";
@@ -478,6 +479,16 @@ type StreamToolCall = {
   function: { name: string; arguments: string };
 };
 
+function isModelNotFoundError(error: unknown): boolean {
+  if (error instanceof OpenAI.NotFoundError) return true;
+  if (typeof error === "object" && error !== null && "status" in error) {
+    return (error as { status?: number }).status === 404;
+  }
+  return /404|model[_ ]?not[_ ]?found|does not exist/i.test(
+    error instanceof Error ? error.message : String(error ?? "")
+  );
+}
+
 async function streamChatCompletion(
   client: OpenAI,
   params: Omit<OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming, "stream">,
@@ -488,52 +499,72 @@ async function streamChatCompletion(
 ): Promise<{
   content: string;
   tool_calls: StreamToolCall[];
+  model: string;
 }> {
-  const stream = await client.chat.completions.create(
-    {
-      ...params,
-      stream: true,
-    },
-    { signal: options.signal }
-  );
+  const run = async (model: string) => {
+    const stream = await client.chat.completions.create(
+      {
+        ...params,
+        model,
+        stream: true,
+      },
+      { signal: options.signal }
+    );
 
-  let content = "";
-  const toolCalls = new Map<number, StreamToolCall>();
+    let content = "";
+    const toolCalls = new Map<number, StreamToolCall>();
 
-  for await (const chunk of stream) {
-    if (options.signal?.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-    const delta = chunk.choices[0]?.delta;
-    if (!delta) continue;
+    for await (const chunk of stream) {
+      if (options.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const delta = chunk.choices[0]?.delta;
+      if (!delta) continue;
 
-    if (typeof delta.content === "string" && delta.content) {
-      content += delta.content;
-      options.onDelta?.(delta.content);
-    }
+      if (typeof delta.content === "string" && delta.content) {
+        content += delta.content;
+        options.onDelta?.(delta.content);
+      }
 
-    if (delta.tool_calls) {
-      for (const part of delta.tool_calls) {
-        const existing = toolCalls.get(part.index) ?? {
-          id: "",
-          type: "function" as const,
-          function: { name: "", arguments: "" },
-        };
-        if (part.id) existing.id = part.id;
-        if (part.function?.name) existing.function.name += part.function.name;
-        if (part.function?.arguments) existing.function.arguments += part.function.arguments;
-        toolCalls.set(part.index, existing);
+      if (delta.tool_calls) {
+        for (const part of delta.tool_calls) {
+          const existing = toolCalls.get(part.index) ?? {
+            id: "",
+            type: "function" as const,
+            function: { name: "", arguments: "" },
+          };
+          if (part.id) existing.id = part.id;
+          if (part.function?.name) existing.function.name += part.function.name;
+          if (part.function?.arguments) {
+            existing.function.arguments += part.function.arguments;
+          }
+          toolCalls.set(part.index, existing);
+        }
       }
     }
-  }
 
-  return {
-    content,
-    tool_calls: [...toolCalls.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([, call]) => call)
-      .filter((call) => call.id && call.function.name),
+    return {
+      content,
+      tool_calls: [...toolCalls.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, call]) => call)
+        .filter((call) => call.id && call.function.name),
+      model,
+    };
   };
+
+  try {
+    return await run(params.model);
+  } catch (error) {
+    const fallback = getOpenAIFallbackModel();
+    if (fallback && params.model !== fallback && isModelNotFoundError(error)) {
+      console.warn(
+        `[ai/agent] model "${params.model}" returned 404; falling back to "${fallback}"`
+      );
+      return await run(fallback);
+    }
+    throw error;
+  }
 }
 
 export async function runAgent(
@@ -838,6 +869,7 @@ export async function runAgent(
   ];
 
   try {
+    let model = getOpenAIModel();
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       ensureNotAborted();
       emit?.({ type: "status", status: round === 0 ? "thinking" : "working" });
@@ -845,7 +877,7 @@ export async function runAgent(
       const streamed = await streamChatCompletion(
         client,
         {
-          model: getOpenAIModel(),
+          model,
           messages: openaiMessages,
           tools: availableTools as unknown as OpenAI.Chat.Completions.ChatCompletionTool[],
           tool_choice: "auto",
@@ -858,6 +890,8 @@ export async function runAgent(
           onDelta: (text) => emit?.({ type: "delta", text }),
         }
       );
+      // Stick with the model that succeeded (primary or 404 fallback).
+      model = streamed.model;
 
       if (!streamed.content && !streamed.tool_calls.length) {
         return finish("I didn't get a usable reply just now. Your data was not changed.", {
