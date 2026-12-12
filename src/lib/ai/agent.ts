@@ -479,12 +479,17 @@ type StreamToolCall = {
   function: { name: string; arguments: string };
 };
 
-function isModelNotFoundError(error: unknown): boolean {
+/** Primary model failures that should retry on the configured fallback model. */
+function shouldFallbackModel(error: unknown): boolean {
+  const status =
+    typeof error === "object" && error !== null && "status" in error
+      ? (error as { status?: number }).status
+      : undefined;
+  // 404: model decommissioned / unknown id.
+  // 413: Groq free-tier TPM / request-too-large for the primary model.
+  if (status === 404 || status === 413) return true;
   if (error instanceof OpenAI.NotFoundError) return true;
-  if (typeof error === "object" && error !== null && "status" in error) {
-    return (error as { status?: number }).status === 404;
-  }
-  return /404|model[_ ]?not[_ ]?found|does not exist/i.test(
+  return /404|413|model[_ ]?not[_ ]?found|does not exist|request too large|tokens per minute|\bTPM\b/i.test(
     error instanceof Error ? error.message : String(error ?? "")
   );
 }
@@ -557,9 +562,11 @@ async function streamChatCompletion(
     return await run(params.model);
   } catch (error) {
     const fallback = getOpenAIFallbackModel();
-    if (fallback && params.model !== fallback && isModelNotFoundError(error)) {
+    if (fallback && params.model !== fallback && shouldFallbackModel(error)) {
       console.warn(
-        `[ai/agent] model "${params.model}" returned 404; falling back to "${fallback}"`
+        `[ai/agent] model "${params.model}" failed (${
+          error instanceof Error ? error.message.slice(0, 120) : "unknown"
+        }); falling back to "${fallback}"`
       );
       return await run(fallback);
     }

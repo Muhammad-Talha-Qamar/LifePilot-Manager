@@ -95,7 +95,8 @@ export function getOpenAIModel(): string {
 
 /**
  * Secondary model used automatically when the primary returns HTTP 404
- * (e.g. model decommissioned on Groq). Groq default: openai/gpt-oss-20b.
+ * (model missing) or 413/TPM "request too large" on Groq free tier.
+ * Groq default: openai/gpt-oss-20b.
  */
 export function getOpenAIFallbackModel(): string | undefined {
   const explicit =
