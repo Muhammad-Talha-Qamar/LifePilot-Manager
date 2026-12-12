@@ -3213,6 +3213,48 @@ async function createProjectCommand(
   };
 }
 
+/** Turn create phrasing into a short action title for local fallback only. */
+function cleanCreateTaskTitle(rawTitle: string): string {
+  let title = cleanPhrase(rawTitle);
+  title = title
+    // "the task of doing my homework" / "a new task to call mom"
+    .replace(
+      /^(?:the\s+|a\s+|an\s+)?(?:new\s+)?(?:task|todo|reminder|note)\s+(?:of|for|to|:)\s+/i,
+      ""
+    )
+    .replace(/^(?:called|named|titled)\s+/i, "")
+    .replace(/^to\s+/i, "")
+    // "doing my homework" / "do my homework" → keep a clean verb phrase
+    .replace(/^do(?:ing)?\s+(?:my\s+|the\s+|some\s+)?/i, "Do ")
+    .replace(/^finish(?:ing)?\s+(?:my\s+|the\s+)?/i, "Finish ")
+    .replace(/^complet(?:e|ing)\s+(?:my\s+|the\s+)?/i, "Complete ")
+    .replace(/^call(?:ing)?\s+(?:my\s+|the\s+)?/i, "Call ")
+    .replace(/^buy(?:ing)?\s+(?:my\s+|the\s+|some\s+)?/i, "Buy ")
+    .replace(/^pay(?:ing)?\s+(?:my\s+|the\s+)?/i, "Pay ")
+    .replace(/^submit(?:ting)?\s+(?:my\s+|the\s+)?/i, "Submit ")
+    .replace(/^write(?:ing)?\s+(?:my\s+|the\s+)?/i, "Write ")
+    .replace(/^send(?:ing)?\s+(?:my\s+|the\s+)?/i, "Send ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // If stripping left a bare noun phrase, prefer "Do …"
+  if (title && !/^[A-Z]/.test(title) && !/\b(?:do|finish|complete|call|buy|pay|submit|write|send|email|review|study|read)\b/i.test(title.split(/\s+/)[0] ?? "")) {
+    // leave lowercase content titles alone unless very short homework-like nouns
+    if (/^(?:homework|assignment|essay|laundry|dishes|groceries|rent)\b/i.test(title)) {
+      title = `Do ${title}`;
+    }
+  }
+
+  // Normalize "Do Homework" casing for the first word only when we injected a verb
+  if (/^(?:Do|Finish|Complete|Call|Buy|Pay|Submit|Write|Send)\s+/i.test(title)) {
+    const [verb, ...rest] = title.split(/\s+/);
+    const verbCanon = verb.charAt(0).toUpperCase() + verb.slice(1).toLowerCase();
+    title = [verbCanon, ...rest].join(" ").trim();
+  }
+
+  return title;
+}
+
 async function createTaskCommand(
   raw: string,
   norm: string,
@@ -3223,18 +3265,18 @@ async function createTaskCommand(
   const cleanedRaw = cleanPhrase(raw);
   const match =
     cleanedRaw.match(
-      /^(?:please\s+)?(?:add|create|make|new)\s+(?:a\s+)?(?:task\s+)?(?:called\s+|named\s+)?(.+?)(?:\s+(?:for|due|by|on|before)\s+(.+))?$/i
+      /^(?:please\s+)?(?:add|create|make|new)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:task\s+)?(?:of\s+|for\s+|to\s+|called\s+|named\s+)?(.+?)(?:\s+(?:for|due|by|on|before)\s+(.+))?$/i
     ) ||
     cleanedRaw.match(
-      /^(?:please\s+)?(?:add|create|make|new)\s+(?:a\s+)?(?:task\s+)?(?:called\s+|named\s+)?(.+)$/i
+      /^(?:please\s+)?(?:add|create|make|new)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:task\s+)?(?:of\s+|for\s+|to\s+|called\s+|named\s+)?(.+)$/i
     ) ||
     norm.match(
-      /^(?:please\s+)?(?:add|create|make|new)\s+(?:a\s+)?(?:task\s+)?(?:called\s+|named\s+)?(.+?)(?:\s+(?:for|due|by|on|before)\s+(.+))?$/
+      /^(?:please\s+)?(?:add|create|make|new)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:task\s+)?(?:of\s+|for\s+|to\s+|called\s+|named\s+)?(.+?)(?:\s+(?:for|due|by|on|before)\s+(.+))?$/
     ) ||
     norm.match(
-      /^(?:please\s+)?(?:add|create|make|new)\s+(?:a\s+)?(?:task\s+)?(?:called\s+|named\s+)?(.+)$/
+      /^(?:please\s+)?(?:add|create|make|new)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:task\s+)?(?:of\s+|for\s+|to\s+|called\s+|named\s+)?(.+)$/
     );
-  let title = cleanPhrase(match?.[1] || "");
+  let title = cleanCreateTaskTitle(match?.[1] || "");
   let when = match?.[2] ? normalizeCommand(match[2]) : "";
 
   // "add buy milk tomorrow" (date glued without for/due/by)
@@ -3243,16 +3285,10 @@ async function createTaskCommand(
       /^(.+?)\s+(today|tonight|tomorrow|yesterday|this\s+\w+|next\s+\w+|\d{4}-\d{2}-\d{2})$/i
     );
     if (glued) {
-      title = cleanPhrase(glued[1]);
+      title = cleanCreateTaskTitle(glued[1]);
       when = normalizeCommand(glued[2]);
     }
   }
-
-  // Strip leftover "to " / "do my " from remind/need rewrites
-  title = title
-    .replace(/^to\s+/i, "")
-    .replace(/^do\s+(?:my\s+|the\s+)?/i, "")
-    .trim();
 
   if (!title || /^(a )?(checklist|project)\b/i.test(title)) {
     return { message: "What should I call the task?", blocks: [], context };

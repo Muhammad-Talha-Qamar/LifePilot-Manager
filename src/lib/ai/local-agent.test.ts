@@ -868,6 +868,22 @@ describe("local assistant commands", () => {
     expect(env.calls.some((call) => call.name === "create_task")).toBe(true);
   });
 
+  it("extracts a clean title from 'add the task of doing my homework'", async () => {
+    const env = harness();
+    const result = await runLocalCommand(
+      "add the task of doing my homework",
+      emptyContext(),
+      env.board,
+      env.act
+    );
+    expect(env.calls.some((call) => call.name === "create_task")).toBe(true);
+    const create = env.calls.find((call) => call.name === "create_task");
+    const title = String(create?.args.title ?? "");
+    expect(title).toMatch(/^do homework$/i);
+    expect(title).not.toMatch(/the task of/i);
+    expect(result.message).not.toMatch(/the task of/i);
+  });
+
   it("plans today from real schedule data without saving", async () => {
     const env = harness();
     const result = await runLocalCommand("Help me plan tomorrow.", emptyContext(), env.board, env.act);

@@ -36,6 +36,8 @@ const PROTECTED_WORDS = new Set([
   "chuck", // slang create, ≠ check
   "slap", // slang create
   "live", // ≠ give — content word in titles ("QA live verification")
+  "doing", // ≠ going — "the task of doing my homework"
+  "done",
 ]);
 
 export function isProtectedWord(word: string): boolean {

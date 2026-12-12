@@ -34,6 +34,15 @@ describe("correctSpellingAndGrammar", () => {
     const out = correctSpellingAndGrammar("buy xanthium leaves");
     expect(out.toLowerCase()).toContain("xanthium");
   });
+
+  it("does not rewrite doing→going", () => {
+    expect(correctSpellingAndGrammar("add the task of doing my homework")).toMatch(
+      /\bdoing\b/i
+    );
+    expect(correctSpellingAndGrammar("add the task of doing my homework")).not.toMatch(
+      /\bgoing\b/i
+    );
+  });
 });
 
 describe("spellDistance", () => {

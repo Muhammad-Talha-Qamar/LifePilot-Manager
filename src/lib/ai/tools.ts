@@ -106,11 +106,15 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "create_task",
       description:
-        "Create a task whenever the user wants something remembered: remind me, don't forget, I need to, I gotta, put on my list, todo:, bare title+date, jot down, etc. Resolve relative dates (tomorrow, Friday) to YYYY-MM-DD in the user's timezone before calling. Do not create duplicates of an identical open task.",
+        "Create a task whenever the user wants something remembered: remind me, don't forget, I need to, I gotta, put on my list, todo:, bare title+date, jot down, etc. Resolve relative dates (tomorrow, Friday) to YYYY-MM-DD in the user's timezone before calling. Do not create duplicates of an identical open task. Title must be a clean, concise, action-oriented phrase (e.g. 'Do homework', 'Buy milk') — never meta wrappers like 'the task of …' or 'remind me to …'.",
       parameters: {
         type: "object",
         properties: {
-          title: { type: "string" },
+          title: {
+            type: "string",
+            description:
+              "Clean action-oriented title only (e.g. 'Do homework'). Strip 'the task of', 'remind me to', 'I need to', and similar wrappers.",
+          },
           description: { type: "string" },
           status: { type: "string", enum: ["todo", "in_progress", "done", "cancelled"] },
           priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },

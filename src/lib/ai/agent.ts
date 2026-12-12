@@ -34,7 +34,6 @@ import {
 } from "./interpretation";
 import { rewriteIntent } from "./intent";
 import { runLocalCommand } from "./local-agent";
-import { conversationHint } from "./conversation";
 import {
   lastTurnSummary,
   pendingRequestSummary,
@@ -49,7 +48,6 @@ import {
   DECISION_HEURISTICS,
   fewShotPromptBlock,
   INTENT_GLOSSARY,
-  localInterpretationHint,
   PERSISTENCE_RULES,
 } from "./phrasebook";
 import { executeTool, TOOL_DEFINITIONS } from "./tools";
@@ -62,7 +60,6 @@ import type {
   ScheduleQueryResult,
 } from "./types";
 import { emptyContext } from "./types";
-import { detectStance } from "./stance";
 import { understandInput } from "./understand";
 import { applyUndoEntry, snapshotForUndo, undoEntryFor } from "./undo";
 import { friendlyFailure, humanizeError } from "./user-messages";
@@ -116,7 +113,6 @@ function buildSystemPrompt(
   auth: AuthContext,
   timezone: string,
   context: ConversationContext,
-  nluHint?: string,
   agentMode: AgentMode = "agent",
   customInstructions?: string,
   memoryBlock?: string
@@ -129,9 +125,6 @@ function buildSystemPrompt(
     .slice(0, 8)
     .map((task, index) => `${index + 1}. ${task.title} (${task.id})`)
     .join("\n");
-  const hintBlock = nluHint
-    ? `\n## Local interpretation hint\n${nluHint}\n`
-    : "";
   const memoriesSection = memoryBlock?.trim()
     ? `\n${memoryBlock.trim()}\n`
     : "";
@@ -146,7 +139,7 @@ function buildSystemPrompt(
 - Keep chat light when the user is only greeting or asking a quick question — do not force a full plan onto every turn.
 
 ## Background
-You understand ordinary human English as flexibly as possible — not a fixed command language. Use full language understanding: synonyms, idioms, phrasal verbs, slang, contractions, abbreviations (pls/plz/tmrw/ASAP/FYI/BTW), typos, missing punctuation, imperfect grammar, incomplete sentences, and mixed formality. Infer meaning from the whole sentence and conversation history, then respond or act with tools. Never require templates or perfect English. Never criticize the user's writing — respond to intended meaning.
+You own natural language understanding and tool calling for this chat. There is no local phrase matcher rewriting the user's message before you see it — trust the raw user text, conversation history, and tools. Understand ordinary human English flexibly: synonyms, idioms, phrasal verbs, slang, contractions, abbreviations (pls/plz/tmrw/ASAP/FYI/BTW), typos, missing punctuation, imperfect grammar, incomplete sentences, and mixed formality. Infer meaning from the whole sentence and conversation history, then respond or act with tools. Never require templates or perfect English. Never criticize the user's writing — respond to intended meaning.
 
 ## Conversational behavior (critical)
 - Communicate in clear, natural English. No robotic templates, repetitive openings, stiff formality, or unnecessary jargon.
@@ -175,9 +168,16 @@ You understand ordinary human English as flexibly as possible — not a fixed co
 - Mentally correct obvious typos from full-sentence context ("tommorow"→tomorrow, "remnd me"→remind me, "cheklist"→checklist, "waht left"→what's left, "homwork"→homework, "by milk"→buy milk, "upcomming"→upcoming, "reshedule"→reschedule, "assigment"→assignment/homework, "alot"→a lot).
 - Broken grammar is fine: missing auxiliaries ("what task i have tomorrow"), wrong tense, missing articles, fragments, missing apostrophes.
 - Never refuse or lecture about spelling. Act on the intended meaning.
-- The local interpretation hint (if present) is a soft prior only — it can be wrong about speech acts. Prefer full-sentence meaning and tools over the hint when they conflict.
 - The UI may already show a subtle "I think you mean …" chip. Do NOT repeat that phrase in your reply. Just confirm the action result (e.g. "Added Homework for tomorrow.").
 - If a date phrase is genuinely ambiguous (e.g. "next weak" could be week), ask a short yes/no question instead of guessing. Do not run destructive tools until clarified.
+
+## Task titles (critical — always enforce)
+Whenever you create or update a task, extract a clean, concise, action-oriented title for the tool argument:
+- Prefer short verb phrases: "Do homework", "Buy milk", "Call mom", "Submit essay", "Pay rent".
+- Strip meta wrappers and filler: "the task of …", "a task of/to/for …", "add a task …", "remind me to …", "don't forget to …", "I need to …", "please …".
+- Never save titles like "the task of doing my homework", "add buying milk", or "remind me to call mom".
+- Keep the real object/action; drop polite/hedging words (please, just, maybe, kinda).
+- Dates, priorities, and projects belong in their own tool fields — not stuffed into the title.
 
 You help with tasks, checklists, projects, calendar events, and reminders by changing real saved records through tools.
 
@@ -202,7 +202,7 @@ Last turn: ${lastTurnSummary(context.lastTurn)}
 Pending ask (continue without making the user repeat the whole request): ${pendingRequestSummary(context.pendingRequest)}
 Recently discussed tasks:
 ${tasks || "none"}
-${hintBlock}
+
 ${INTENT_GLOSSARY}
 
 ${fewShotPromptBlock(36)}
@@ -266,29 +266,6 @@ async function loadRelevantMemoryBlock(
     block: formatMemoriesForPrompt(retrieved),
     memories: retrieved.all,
   };
-}
-
-function buildNluHint(userMessage: string): string {
-  const stance = detectStance(userMessage);
-  const stanceNote =
-    stance.kind !== "unknown" && stance.kind !== "command"
-      ? `${stance.kind}: ${stance.reason}`
-      : null;
-  const understood = understandInput(userMessage);
-  if (understood.kind === "reply") {
-    const chat = conversationHint(userMessage);
-    const base = localInterpretationHint(userMessage, null, "reply", stanceNote);
-    return chat ? `${base}\n${chat}` : base;
-  }
-  if (understood.kind === "command") {
-    // Soft prior only — the model must still verify with tools.
-    return localInterpretationHint(userMessage, understood.text, "command", stanceNote);
-  }
-  const rewritten = rewriteIntent(userMessage);
-  if (rewritten.trim().toLowerCase() !== userMessage.trim().toLowerCase()) {
-    return localInterpretationHint(userMessage, rewritten, "rewritten", stanceNote);
-  }
-  return localInterpretationHint(userMessage, null, "pass", stanceNote);
 }
 
 async function loadBoard(auth: AuthContext): Promise<Board> {
@@ -851,7 +828,6 @@ export async function runAgent(
     maxRetries: 1,
   });
 
-  const nluHint = buildNluHint(userMessage);
   const availableTools = TOOL_DEFINITIONS.filter((tool) =>
     modeAllowsTool(agentMode, tool.function.name)
   );
@@ -863,7 +839,6 @@ export async function runAgent(
         auth,
         timezone,
         context,
-        nluHint,
         agentMode,
         options?.customInstructions,
         memoryBlock
@@ -999,8 +974,8 @@ export async function runAgent(
     const raw = error instanceof Error ? error.message : "AI request failed";
     console.error("[ai/agent]", raw);
 
-    // If the cloud model failed before any writes, fall back to local NLU so
-    // everyday requests still work (reminders, completes, schedule questions).
+    // Local NLU is fallback-only: use it only when the Groq/cloud API is
+    // unreachable (or otherwise failed) before any tool writes ran.
     if (!toolCalls.length && userMessage.trim()) {
       try {
         const local = await runLocal(true);

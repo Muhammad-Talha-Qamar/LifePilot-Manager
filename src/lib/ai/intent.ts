@@ -50,8 +50,12 @@ function stripPolite(text: string): string {
 
 function tidyCreatePayload(payload: string): string {
   return payload
+    .replace(
+      /^(?:the\s+|a\s+|an\s+)?(?:new\s+)?(?:task|todo|reminder|note)\s+(?:of|for|to|:)\s+/i,
+      ""
+    )
     .replace(/^to\s+/i, "")
-    .replace(/^do\s+(?:my\s+|the\s+)?/i, "")
+    .replace(/^do(?:ing)?\s+(?:my\s+|the\s+)?/i, "")
     .replace(/\s+/g, " ")
     .trim();
 }
