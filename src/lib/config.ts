@@ -25,13 +25,22 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
-/** Cloud AI key — Groq-compatible (stored as GROK_API_KEY). */
+function isUsableApiKey(value: string | undefined, placeholder: string): value is string {
+  return Boolean(value && value !== placeholder && value.length > 20);
+}
+
+/**
+ * Cloud AI key — Groq-compatible.
+ * Prefer GROK_API_KEY (existing .env name), also accept GROQ_API_KEY.
+ */
 export function getCloudAiApiKey(): string | undefined {
   const grok = env("GROK_API_KEY");
-  if (grok && grok !== "gsk-your-key-here" && grok.length > 20) return grok;
+  if (isUsableApiKey(grok, "gsk-your-key-here")) return grok;
+  const groq = env("GROQ_API_KEY");
+  if (isUsableApiKey(groq, "gsk-your-key-here")) return groq;
   // Legacy OpenAI key still accepted if present.
   const openai = env("OPENAI_API_KEY");
-  if (openai && openai !== "sk-your-key-here" && openai.length > 20) return openai;
+  if (isUsableApiKey(openai, "sk-your-key-here")) return openai;
   return undefined;
 }
 
@@ -39,12 +48,24 @@ export function isOpenAIConfigured(): boolean {
   return Boolean(getCloudAiApiKey());
 }
 
-/** Groq OpenAI-compatible API when using a GROK_/gsk_ key; otherwise OpenAI default. */
+function usesGroqEndpoint(key: string): boolean {
+  return Boolean(
+    env("GROK_API_KEY") ||
+      env("GROQ_API_KEY") ||
+      key.startsWith("gsk_")
+  );
+}
+
+/** Groq OpenAI-compatible API when using a GROK_/GROQ_/gsk_ key; otherwise OpenAI default. */
 export function getCloudAiBaseUrl(): string | undefined {
   const key = getCloudAiApiKey();
   if (!key) return undefined;
-  if (env("GROK_API_KEY") || key.startsWith("gsk_")) {
-    return env("GROK_BASE_URL") || "https://api.groq.com/openai/v1";
+  if (usesGroqEndpoint(key)) {
+    return (
+      env("GROK_BASE_URL") ||
+      env("GROQ_BASE_URL") ||
+      "https://api.groq.com/openai/v1"
+    );
   }
   return env("OPENAI_BASE_URL");
 }
@@ -58,10 +79,15 @@ export function isDemoMode(): boolean {
 }
 
 export function getOpenAIModel(): string {
+  const key = getCloudAiApiKey();
+  const usingGroq = Boolean(
+    key && (usesGroqEndpoint(key) || key.startsWith("gsk_"))
+  );
   return (
     env("GROK_MODEL") ||
+    env("GROQ_MODEL") ||
     env("OPENAI_MODEL") ||
-    (env("GROK_API_KEY") ? "llama-3.3-70b-versatile" : "gpt-4o-mini")
+    (usingGroq ? "llama-3.3-70b-versatile" : "gpt-4o-mini")
   );
 }
 
